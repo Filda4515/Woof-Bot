@@ -1,26 +1,8 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const { fetchWynncraft } = require("../../functions/apiCalls.js");
+const { SLOTS, RANK_SLOTS, getGuildConfig } = require("../../functions/guildConfig.js");
 const config = require("../../config.json");
 const LinkedUser = require("../../schemas/LinkedUser.js");
-
-const RANK_TO_ROLE = {
-    owner: config.roles.owner,
-    chief: config.roles.chief,
-    strategist: config.roles.strategist,
-    captain: config.roles.captain,
-    recruiter: config.roles.recruiter,
-    recruit: config.roles.recruit,
-};
-
-const RANK_ROLES = [
-    config.roles.recruit,
-    config.roles.recruiter,
-    config.roles.captain,
-    config.roles.strategist,
-    config.roles.chief,
-    config.roles.owner,
-];
-const MANAGED_ROLES = [...RANK_ROLES, config.roles.guildMember, config.roles.guests, config.roles.goatGuests];
 
 function parseGuildMembers(guildData) {
     const playerRankByUuid = {};
@@ -42,11 +24,15 @@ async function fetchDatabaseUsers() {
     return dbUserMap;
 }
 
-function analyzeDiscrepancies(members, playerRankByUuid, dbUserMap) {
+function analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, guild) {
     const discrepancies = [];
     const actionsToTake = [];
     const dbUpdates = [];
     const dbDeletes = [];
+
+    const rolesOf = (group, key) => cfg[group][key]?.filter((id) => guild.roles.cache.has(id)) ?? [];
+    const rankRoleIds = RANK_SLOTS.flatMap((slot) => rolesOf("ranks", slot.key));
+    const managedRoleIds = new Set(SLOTS.flatMap((slot) => rolesOf(slot.group, slot.key)));
 
     for (const discordId in dbUserMap) {
         if (!members.has(discordId)) {
@@ -76,37 +62,28 @@ function analyzeDiscrepancies(members, playerRankByUuid, dbUserMap) {
             dbDeletes.push({ discordId: member.id, ign: ign });
         }
 
-        const expectedRoles = [];
-        let rolesToRemove = [];
+        const hasAny = (ids) => ids.some((id) => member.roles.cache.has(id));
 
+        const hasLeft = !apiRank && (hasAny(rolesOf("rules", "on_guild_leave")) || (inDatabase && hasAny(rankRoleIds)));
+
+        const desiredRoleIds = new Set();
         if (apiRank) {
-            const rankRole = RANK_TO_ROLE[apiRank];
-            expectedRoles.push(config.roles.guildMember, rankRole);
-
-            rolesToRemove = member.roles.cache
-                .filter(
-                    (r) =>
-                        r.id === config.roles.guests ||
-                        r.id === config.roles.goatGuests ||
-                        (RANK_ROLES.includes(r.id) && r.id !== rankRole),
-                )
-                .map((r) => r.id);
+            rolesOf("ranks", apiRank).forEach((id) => desiredRoleIds.add(id));
+            rolesOf("rules", "in_guild").forEach((id) => desiredRoleIds.add(id));
         } else {
-            expectedRoles.push(config.roles.guests);
-
-            rolesToRemove = member.roles.cache
-                .filter((r) => r.id === config.roles.guildMember || RANK_ROLES.includes(r.id))
-                .map((r) => r.id);
+            rolesOf("rules", "not_in_guild").forEach((id) => desiredRoleIds.add(id));
+            if (hasLeft) rolesOf("rules", "on_guild_leave").forEach((id) => desiredRoleIds.add(id));
         }
 
-        const rolesToAdd = expectedRoles.filter((roleId) => !member.roles.cache.has(roleId));
+        const rolesToAdd = [...desiredRoleIds].filter((id) => !member.roles.cache.has(id));
+        const rolesToRemove = [...managedRoleIds].filter((id) => member.roles.cache.has(id) && !desiredRoleIds.has(id));
 
         if (rolesToAdd.length > 0 || rolesToRemove.length > 0) {
-            const currentManagedRoles = member.roles.cache.filter((r) => MANAGED_ROLES.includes(r.id));
+            const currentManagedRoles = member.roles.cache.filter((r) => managedRoleIds.has(r.id));
             const currentRolesDisplay =
                 currentManagedRoles.size > 0 ? currentManagedRoles.map((r) => `<@&${r.id}>`).join(", ") : "No relevant roles.";
             const displayName = ign ? `**${ign}**` : `*Unlinked*`;
-            const expectedDisplay = expectedRoles.map((id) => `<@&${id}>`).join(", ");
+            const expectedDisplay = desiredRoleIds.size > 0 ? [...desiredRoleIds].map((id) => `<@&${id}>`).join(", ") : "No roles.";
 
             discrepancies.push(`👤 ${displayName} (<@${member.id}>)\nExpected: ${expectedDisplay}\nActual: ${currentRolesDisplay}\n`);
             actionsToTake.push({ member, rolesToAdd, rolesToRemove });
@@ -156,6 +133,11 @@ module.exports = {
             return interaction.editReply("Could not find Discord server.");
         }
 
+        const cfg = await getGuildConfig(targetGuild.id);
+        if (SLOTS.every((slot) => cfg[slot.group][slot.key].length === 0)) {
+            return interaction.editReply("No roles are set up yet. Run `/setup` first.");
+        }
+
         const guildPrefix = "Sort";
 
         const result = await fetchWynncraft(`/guild/prefix/${guildPrefix}?identifier=uuid`);
@@ -167,7 +149,7 @@ module.exports = {
         const dbUserMap = await fetchDatabaseUsers();
         const members = await targetGuild.members.fetch();
 
-        const analysis = analyzeDiscrepancies(members, playerRankByUuid, dbUserMap);
+        const analysis = analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, targetGuild);
 
         await syncDatabase(analysis.dbUpdates, analysis.dbDeletes);
 
@@ -218,11 +200,11 @@ module.exports = {
 
                 for (const action of analysis.actionsToTake) {
                     try {
-                        if (action.rolesToRemove.length > 0) {
-                            await action.member.roles.remove(action.rolesToRemove);
-                        }
                         if (action.rolesToAdd.length > 0) {
                             await action.member.roles.add(action.rolesToAdd);
+                        }
+                        if (action.rolesToRemove.length > 0) {
+                            await action.member.roles.remove(action.rolesToRemove);
                         }
                         successCount++;
                     } catch (error) {

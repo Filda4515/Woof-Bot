@@ -1,4 +1,4 @@
-const { SlashCommandBuilder } = require("discord.js");
+const { SlashCommandBuilder, InteractionContextType } = require("discord.js");
 const fs = require("fs");
 const path = require("path");
 
@@ -6,6 +6,7 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName("utility")
         .setDescription("Utility commands")
+        .setContexts(InteractionContextType.Guild)
         .addSubcommand((subcommand) => subcommand.setName("checkroles").setDescription("Checks discord roles"))
         .addSubcommand((subcommand) =>
             subcommand
