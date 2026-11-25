@@ -13,12 +13,16 @@ const {
     ModalBuilder,
     LabelBuilder,
     TextDisplayBuilder,
+    TextInputBuilder,
+    TextInputStyle,
     RoleSelectMenuBuilder,
 } = require("discord.js");
 const { RANK_SLOTS, RULE_SLOTS, MAX_ROLES_PER_SLOT, getGuildConfig } = require("../functions/guildConfig.js");
+const { fetchWynncraft } = require("../functions/apiCalls.js");
 const config = require("../config.json");
 
 const PANEL_TIMEOUT_MS = 10 * 60 * 1000;
+const GUILD_NAME_INPUT_ID = "wynn_guild_name";
 
 const GROUPS = [
     { id: "hr", label: "HR ranks", slots: RANK_SLOTS.slice(0, 3) },
@@ -37,6 +41,11 @@ function describeSlot(guild, cfg, slot) {
     return "\n" + ids.map((id) => `- ${describeRole(guild, id)}`).join("\n");
 }
 
+function describeGuild(cfg) {
+    const { name, prefix } = cfg.wynnGuild;
+    return name ? `${name} [${prefix}]` : "*not set*";
+}
+
 function hasRoleWarnings(guild, cfg) {
     return [...RANK_SLOTS, ...RULE_SLOTS].some((slot) =>
         cfg[slot.group][slot.key].some((id) => {
@@ -49,7 +58,19 @@ function hasRoleWarnings(guild, cfg) {
 function buildOverview(guild, cfg, locked = false) {
     const container = new ContainerBuilder().setAccentColor(resolveColor(config.colors.info));
 
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent("## Role setup"));
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent("## Setup"));
+
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    const guildSection = new SectionBuilder()
+        .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+                `### Wynncraft guild\n**Guild**: ${describeGuild(cfg)}\n-# Members of this guild get the roles below.`,
+            ),
+        )
+        .setButtonAccessory(
+            new ButtonBuilder().setCustomId("setup_open_guild").setLabel("Edit").setStyle(ButtonStyle.Secondary).setDisabled(locked),
+        );
+    container.addSectionComponents(guildSection);
 
     for (const group of GROUPS) {
         container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
@@ -118,6 +139,18 @@ function buildModal(guild, cfg, group, modalId) {
     return modal;
 }
 
+function buildGuildModal(cfg, modalId) {
+    const input = new TextInputBuilder().setCustomId(GUILD_NAME_INPUT_ID).setStyle(TextInputStyle.Short).setMaxLength(50).setRequired(true);
+    if (cfg.wynnGuild.name) input.setValue(cfg.wynnGuild.name);
+
+    return new ModalBuilder()
+        .setCustomId(modalId)
+        .setTitle("Wynncraft guild")
+        .addLabelComponents(
+            new LabelBuilder().setLabel("Guild name").setDescription("The full guild name, not the prefix.").setTextInputComponent(input),
+        );
+}
+
 async function saveGroup(guild, group, submit) {
     const picked = group.slots.map((slot) => ({
         slot,
@@ -147,6 +180,29 @@ async function saveGroup(guild, group, submit) {
     }
 
     return problems;
+}
+
+async function saveWynnGuild(guild, submit) {
+    const typed = submit.fields.getTextInputValue(GUILD_NAME_INPUT_ID).trim();
+
+    let result = await fetchWynncraft(`/guild/${encodeURIComponent(typed)}`);
+    if (!result.success) return [`**Guild name**: ${result.error}`];
+
+    if (!result.data.uuid) {
+        const matches = result.data.objects ?? result.data;
+        const exact = Object.entries(matches).find(([, g]) => g.name === typed);
+        if (!exact) return [`**Guild name**: Multiple guilds match **${typed}**. Type the name with exact capitalization.`];
+
+        result = await fetchWynncraft(`/guild/uuid/${encodeURIComponent(exact[0])}`);
+        if (!result.success) return [`**Guild name**: ${result.error}`];
+    }
+
+    const { uuid, name, prefix } = result.data;
+    const cfg = await getGuildConfig(guild.id);
+    cfg.wynnGuild = { uuid, name, prefix };
+    await cfg.save();
+
+    return [];
 }
 
 module.exports = {
@@ -194,11 +250,13 @@ module.exports = {
                     return await interaction.deleteReply();
                 }
 
+                const isGuild = i.customId === "setup_open_guild";
                 const group = GROUPS.find((g) => `setup_open_${g.id}` === i.customId);
-                if (!group) return;
+                if (!isGuild && !group) return;
 
-                const modalId = `setup_modal_${group.id}_${i.id}`;
-                await i.showModal(buildModal(guild, await getGuildConfig(guild.id), group, modalId));
+                const modalId = `setup_modal_${isGuild ? "guild" : group.id}_${i.id}`;
+                const cfg = await getGuildConfig(guild.id);
+                await i.showModal(isGuild ? buildGuildModal(cfg, modalId) : buildModal(guild, cfg, group, modalId));
 
                 const submit = await i
                     .awaitModalSubmit({ filter: (m) => m.customId === modalId, time: PANEL_TIMEOUT_MS })
@@ -206,9 +264,10 @@ module.exports = {
                 if (!submit) return;
 
                 target = submit;
-                const problems = await saveGroup(guild, group, submit);
+                await submit.deferUpdate();
+                const problems = isGuild ? await saveWynnGuild(guild, submit) : await saveGroup(guild, group, submit);
                 await clearWarning();
-                await submit.update(buildOverview(guild, await getGuildConfig(guild.id)));
+                await submit.editReply(buildOverview(guild, await getGuildConfig(guild.id)));
 
                 if (problems.length > 0) {
                     const warning = await submit.followUp({
@@ -219,11 +278,9 @@ module.exports = {
                 }
             } catch (error) {
                 console.error("Error in /setup:", error);
-                if (!target.replied && !target.deferred) {
-                    await target
-                        .reply({ content: "❌ Something went wrong. Please try again.", flags: MessageFlags.Ephemeral })
-                        .catch(() => {});
-                }
+                const payload = { content: "❌ Something went wrong. Please try again.", flags: MessageFlags.Ephemeral };
+                if (target.replied || target.deferred) await target.followUp(payload).catch(() => {});
+                else await target.reply(payload).catch(() => {});
             }
         });
 

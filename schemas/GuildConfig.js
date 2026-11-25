@@ -2,6 +2,11 @@ const { Schema, model } = require("mongoose");
 
 const guildConfigSchema = new Schema({
     guildId: { type: String, required: true, unique: true },
+    wynnGuild: {
+        uuid: { type: String },
+        name: { type: String },
+        prefix: { type: String },
+    },
     ranks: {
         owner: { type: [String], label: "Owner" },
         chief: { type: [String], label: "Chief" },
