@@ -40,4 +40,18 @@ async function refreshLinkedUsers(guildData) {
     }
 }
 
-module.exports = { refreshGuildInfo, refreshLinkedUsers };
+async function refreshDatabase(cfg, guildData) {
+    const tasks = {
+        "guild info": refreshGuildInfo(cfg, guildData),
+        "linked users": refreshLinkedUsers(guildData),
+    };
+
+    const results = await Promise.allSettled(Object.values(tasks));
+    results.forEach((result, index) => {
+        if (result.status === "rejected") {
+            console.error(`Error while refreshing ${Object.keys(tasks)[index]} from Wynncraft data:`, result.reason);
+        }
+    });
+}
+
+module.exports = { refreshDatabase };

@@ -1,6 +1,6 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const { SLOTS, RANK_SLOTS, getGuildConfig, fetchConfiguredGuild } = require("../../functions/guildConfig.js");
-const { refreshGuildInfo, refreshLinkedUsers } = require("../../functions/databaseRefresh.js");
+const { refreshDatabase } = require("../../functions/databaseRefresh.js");
 const config = require("../../config.json");
 const LinkedUser = require("../../schemas/LinkedUser.js");
 
@@ -15,8 +15,8 @@ function parseGuildMembers(guildData) {
     return playerRankByUuid;
 }
 
-async function fetchDatabaseUsers() {
-    const dbUsers = await LinkedUser.find({});
+async function fetchDatabaseUsers(discordIds) {
+    const dbUsers = await LinkedUser.find({ discordId: { $in: discordIds } });
     const dbUserMap = {};
     for (const user of dbUsers) {
         dbUserMap[user.discordId] = { uuid: user.uuid.toLowerCase(), ign: user.ign };
@@ -97,12 +97,11 @@ module.exports = {
             return await interaction.editReply(result.error);
         }
 
-        await refreshGuildInfo(cfg, result.data);
-        await refreshLinkedUsers(result.data);
+        await refreshDatabase(cfg, result.data);
 
         const playerRankByUuid = parseGuildMembers(result.data);
-        const dbUserMap = await fetchDatabaseUsers();
         const members = await guild.members.fetch();
+        const dbUserMap = await fetchDatabaseUsers([...members.keys()]);
 
         const analysis = analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, guild);
 

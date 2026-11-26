@@ -1,6 +1,6 @@
 const { EmbedBuilder } = require("discord.js");
 const { getGuildConfig, fetchConfiguredGuild } = require("../../functions/guildConfig.js");
-const { refreshGuildInfo, refreshLinkedUsers } = require("../../functions/databaseRefresh.js");
+const { refreshDatabase } = require("../../functions/databaseRefresh.js");
 const config = require("../../config.json");
 
 module.exports = {
@@ -16,9 +16,8 @@ module.exports = {
             return await interaction.editReply(result.error);
         }
 
-        const guildData = await result.data;
-        await refreshGuildInfo(cfg, result.data);
-        await refreshLinkedUsers(result.data);
+        const guildData = result.data;
+        await refreshDatabase(cfg, guildData);
 
         const nowSecs = Math.floor(Date.now() / 1000);
         const SEVEN_DAYS_SECS = 7 * 86400;
