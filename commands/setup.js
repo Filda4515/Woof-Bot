@@ -16,15 +16,27 @@ const {
     TextInputBuilder,
     TextInputStyle,
     RoleSelectMenuBuilder,
+    StringSelectMenuBuilder,
+    ChannelSelectMenuBuilder,
+    ChannelType,
 } = require("discord.js");
 const { RANK_SLOTS, RULE_SLOTS, MAX_ROLES_PER_SLOT, getGuildConfig } = require("../functions/guildConfig.js");
 const { fetchWynncraft } = require("../functions/apiCalls.js");
+const { setWoofSettings } = require("../functions/woofChannels.js");
 const config = require("../config.json");
 
 const PANEL_TIMEOUT_MS = 10 * 60 * 1000;
 const GUILD_NAME_INPUT_ID = "wynn_guild_name";
+const WOOF_MODE_INPUT_ID = "woof_mode";
+const WOOF_CHANNELS_INPUT_ID = "woof_channels";
+const MAX_WOOF_CHANNELS = 25;
 
-const GROUPS = [
+const WOOF_MODES = {
+    blacklist: { label: "Blacklist", description: "Woofing everywhere except the listed channels" },
+    whitelist: { label: "Whitelist", description: "Woofing only in the listed channels" },
+};
+
+const ROLE_GROUPS = [
     { id: "hr", label: "HR ranks", slots: RANK_SLOTS.slice(0, 3) },
     { id: "lower", label: "Lower ranks", slots: RANK_SLOTS.slice(3) },
     { id: "rules", label: "Rules", slots: RULE_SLOTS },
@@ -46,6 +58,14 @@ function describeGuild(cfg) {
     return name ? `${name} [${prefix}]` : "*not set*";
 }
 
+function describeWoofing(cfg) {
+    const { mode, channels } = cfg.woofing;
+    if (channels.length === 0) return "everywhere";
+
+    const list = channels.map((id) => `<#${id}>`).join(", ");
+    return mode === "whitelist" ? `only ${list}` : `everywhere except ${list}`;
+}
+
 function hasRoleWarnings(guild, cfg) {
     return [...RANK_SLOTS, ...RULE_SLOTS].some((slot) =>
         cfg[slot.group][slot.key].some((id) => {
@@ -55,65 +75,7 @@ function hasRoleWarnings(guild, cfg) {
     );
 }
 
-function buildOverview(guild, cfg, locked = false) {
-    const container = new ContainerBuilder().setAccentColor(resolveColor(config.colors.info));
-
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent("## Setup"));
-
-    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
-    const guildSection = new SectionBuilder()
-        .addTextDisplayComponents(
-            new TextDisplayBuilder().setContent(
-                `### Wynncraft guild\n**Guild**: ${describeGuild(cfg)}\n-# Members of this guild get the roles below.`,
-            ),
-        )
-        .setButtonAccessory(
-            new ButtonBuilder().setCustomId("setup_open_guild").setLabel("Edit").setStyle(ButtonStyle.Secondary).setDisabled(locked),
-        );
-    container.addSectionComponents(guildSection);
-
-    for (const group of GROUPS) {
-        container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
-
-        const lines = [`### ${group.label}`];
-        for (const slot of group.slots) {
-            lines.push(`**${slot.label}**: ${describeSlot(guild, cfg, slot)}`);
-            if (slot.description) lines.push(`-# ${slot.description}`);
-        }
-
-        const section = new SectionBuilder()
-            .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join("\n")))
-            .setButtonAccessory(
-                new ButtonBuilder()
-                    .setCustomId(`setup_open_${group.id}`)
-                    .setLabel("Edit")
-                    .setStyle(ButtonStyle.Secondary)
-                    .setDisabled(locked),
-            );
-
-        container.addSectionComponents(section);
-    }
-
-    if (hasRoleWarnings(guild, cfg)) {
-        container.addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small));
-        container.addTextDisplayComponents(
-            new TextDisplayBuilder().setContent(
-                "-# ⚠️ Roles marked with ⚠️ are above my highest role (or deleted) and cannot be auto-assigned.",
-            ),
-        );
-    }
-
-    if (!locked) {
-        container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
-        container.addActionRowComponents((row) =>
-            row.addComponents(new ButtonBuilder().setCustomId("setup_done").setLabel("Done").setStyle(ButtonStyle.Success)),
-        );
-    }
-
-    return { components: [container] };
-}
-
-function buildModal(guild, cfg, group, modalId) {
+function buildRoleModal(guild, cfg, group, modalId) {
     const modal = new ModalBuilder()
         .setCustomId(modalId)
         .setTitle(group.label)
@@ -139,7 +101,7 @@ function buildModal(guild, cfg, group, modalId) {
     return modal;
 }
 
-function buildGuildModal(cfg, modalId) {
+function buildGuildModal(_guild, cfg, modalId) {
     const input = new TextInputBuilder().setCustomId(GUILD_NAME_INPUT_ID).setStyle(TextInputStyle.Short).setMaxLength(50).setRequired(true);
     if (cfg.wynnGuild.name) input.setValue(cfg.wynnGuild.name);
 
@@ -151,7 +113,48 @@ function buildGuildModal(cfg, modalId) {
         );
 }
 
-async function saveGroup(guild, group, submit) {
+function buildWoofingModal(guild, cfg, modalId) {
+    const mode = new StringSelectMenuBuilder()
+        .setCustomId(WOOF_MODE_INPUT_ID)
+        .setRequired(true)
+        .addOptions(
+            Object.entries(WOOF_MODES).map(([value, { label, description }]) => ({
+                label,
+                description,
+                value,
+                default: cfg.woofing.mode === value,
+            })),
+        );
+
+    const current = cfg.woofing.channels.filter((id) => guild.channels.cache.has(id)).slice(0, MAX_WOOF_CHANNELS);
+    const picker = new ChannelSelectMenuBuilder()
+        .setCustomId(WOOF_CHANNELS_INPUT_ID)
+        .setPlaceholder("No channels")
+        .setChannelTypes(
+            ChannelType.GuildText,
+            ChannelType.GuildAnnouncement,
+            ChannelType.GuildVoice,
+            ChannelType.GuildForum,
+            ChannelType.GuildCategory,
+        )
+        .setMinValues(0)
+        .setMaxValues(MAX_WOOF_CHANNELS)
+        .setRequired(false);
+    if (current.length > 0) picker.setDefaultChannels(...current);
+
+    return new ModalBuilder()
+        .setCustomId(modalId)
+        .setTitle("Woofing")
+        .addLabelComponents(
+            new LabelBuilder().setLabel("Mode").setStringSelectMenuComponent(mode),
+            new LabelBuilder()
+                .setLabel("Channels")
+                .setDescription("Leave empty to allow woofing everywhere. A category covers all its channels.")
+                .setChannelSelectMenuComponent(picker),
+        );
+}
+
+async function saveRoles(guild, group, submit) {
     const picked = group.slots.map((slot) => ({
         slot,
         roles: (submit.fields.fields.get(slot.key)?.values ?? [])
@@ -205,10 +208,90 @@ async function saveWynnGuild(guild, submit) {
     return [];
 }
 
+async function saveWoofing(guild, submit) {
+    const mode = submit.fields.fields.get(WOOF_MODE_INPUT_ID)?.values?.[0];
+    if (!WOOF_MODES[mode]) return ["**Mode**: Pick blacklist or whitelist."];
+
+    const channelIds = submit.fields.fields.get(WOOF_CHANNELS_INPUT_ID)?.values ?? [];
+
+    const cfg = await getGuildConfig(guild.id);
+    cfg.woofing = { mode, channels: channelIds };
+    await cfg.save();
+    setWoofSettings(guild.id, cfg.woofing);
+
+    return [];
+}
+
+const guildPanel = {
+    id: "guild",
+    describe: (_guild, cfg) => `### Wynncraft guild\n**Guild**: ${describeGuild(cfg)}\n-# Members of this guild get the roles below.`,
+    buildModal: buildGuildModal,
+    save: saveWynnGuild,
+};
+
+function rolePanel(group) {
+    return {
+        id: group.id,
+        describe: (guild, cfg) => {
+            const lines = [`### ${group.label}`];
+            for (const slot of group.slots) {
+                lines.push(`**${slot.label}**: ${describeSlot(guild, cfg, slot)}`);
+                if (slot.description) lines.push(`-# ${slot.description}`);
+            }
+            return lines.join("\n");
+        },
+        buildModal: (guild, cfg, modalId) => buildRoleModal(guild, cfg, group, modalId),
+        save: (guild, submit) => saveRoles(guild, group, submit),
+    };
+}
+
+const woofingPanel = {
+    id: "woofing",
+    describe: (_guild, cfg) =>
+        `### Woofing\n**Allowed in**: ${describeWoofing(cfg)}\n-# Leave the channels empty to allow woofing everywhere. A category covers all its channels.`,
+    buildModal: buildWoofingModal,
+    save: saveWoofing,
+};
+
+const PANELS = [guildPanel, ...ROLE_GROUPS.map(rolePanel), woofingPanel];
+
+function buildOverview(guild, cfg) {
+    const container = new ContainerBuilder().setAccentColor(resolveColor(config.colors.info));
+
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent("## Setup"));
+
+    for (const panel of PANELS) {
+        container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+        container.addSectionComponents(
+            new SectionBuilder()
+                .addTextDisplayComponents(new TextDisplayBuilder().setContent(panel.describe(guild, cfg)))
+                .setButtonAccessory(
+                    new ButtonBuilder().setCustomId(`setup_open_${panel.id}`).setLabel("Edit").setStyle(ButtonStyle.Secondary),
+                ),
+        );
+    }
+
+    if (hasRoleWarnings(guild, cfg)) {
+        container.addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small));
+        container.addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+                "-# ⚠️ Roles marked with ⚠️ are above my highest role (or deleted) and cannot be auto-assigned.",
+            ),
+        );
+    }
+
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    container.addActionRowComponents((row) =>
+        row.addComponents(new ButtonBuilder().setCustomId("setup_done").setLabel("Done").setStyle(ButtonStyle.Success)),
+    );
+
+    return { components: [container] };
+}
+
 module.exports = {
     data: new SlashCommandBuilder()
         .setName("setup")
-        .setDescription("Configure which roles the bot manages in this server")
+        .setDescription("Configure the bot for this server")
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
         .setContexts(InteractionContextType.Guild),
     async execute(interaction) {
@@ -244,19 +327,15 @@ module.exports = {
             let target = i;
             try {
                 if (i.customId === "setup_done") {
-                    collector.stop("done");
                     await i.deferUpdate();
-                    await clearWarning();
-                    return await interaction.deleteReply();
+                    return collector.stop();
                 }
 
-                const isGuild = i.customId === "setup_open_guild";
-                const group = GROUPS.find((g) => `setup_open_${g.id}` === i.customId);
-                if (!isGuild && !group) return;
+                const panel = PANELS.find((p) => `setup_open_${p.id}` === i.customId);
+                if (!panel) return;
 
-                const modalId = `setup_modal_${isGuild ? "guild" : group.id}_${i.id}`;
-                const cfg = await getGuildConfig(guild.id);
-                await i.showModal(isGuild ? buildGuildModal(cfg, modalId) : buildModal(guild, cfg, group, modalId));
+                const modalId = `setup_modal_${panel.id}_${i.id}`;
+                await i.showModal(panel.buildModal(guild, await getGuildConfig(guild.id), modalId));
 
                 const submit = await i
                     .awaitModalSubmit({ filter: (m) => m.customId === modalId, time: PANEL_TIMEOUT_MS })
@@ -265,7 +344,7 @@ module.exports = {
 
                 target = submit;
                 await submit.deferUpdate();
-                const problems = isGuild ? await saveWynnGuild(guild, submit) : await saveGroup(guild, group, submit);
+                const problems = await panel.save(guild, submit);
                 await clearWarning();
                 await submit.editReply(buildOverview(guild, await getGuildConfig(guild.id)));
 
@@ -284,11 +363,9 @@ module.exports = {
             }
         });
 
-        collector.on("end", async (_, reason) => {
-            if (reason !== "done") {
-                await clearWarning();
-                await interaction.editReply(buildOverview(guild, await getGuildConfig(guild.id), true)).catch(() => {});
-            }
+        collector.on("end", async () => {
+            await clearWarning();
+            await interaction.deleteReply().catch(() => {});
         });
     },
 };

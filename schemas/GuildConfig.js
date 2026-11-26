@@ -32,6 +32,10 @@ const guildConfigSchema = new Schema({
             description: "Also given when someone who held a rank role is no longer in the guild. Kept until they rejoin.",
         },
     },
+    woofing: {
+        mode: { type: String, enum: ["blacklist", "whitelist"], default: "blacklist" },
+        channels: { type: [String] },
+    },
 });
 
 module.exports = model("GuildConfig", guildConfigSchema);
