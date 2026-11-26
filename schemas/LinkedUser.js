@@ -6,4 +6,7 @@ const linkedUserSchema = new Schema({
     uuid: { type: String, required: true },
 });
 
+linkedUserSchema.index({ ign: 1 }, { collation: { locale: "en", strength: 2 } });
+linkedUserSchema.index({ uuid: 1 });
+
 module.exports = model("LinkedUser", linkedUserSchema);
