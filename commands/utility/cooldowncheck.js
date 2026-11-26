@@ -1,14 +1,24 @@
 const { EmbedBuilder } = require("discord.js");
-const { fetchWynncraft } = require("../../functions/apiCalls.js");
+const { getGuildConfig, fetchConfiguredGuild } = require("../../functions/guildConfig.js");
+const { refreshGuildInfo, refreshLinkedUsers } = require("../../functions/databaseRefresh.js");
 const config = require("../../config.json");
 
 module.exports = {
     async execute(interaction) {
-        const result = await fetchWynncraft("/guild/prefix/Sort?identifier=uuid");
+        const guild = interaction.guild;
+        if (!guild) {
+            return await interaction.editReply("Could not find Discord server.");
+        }
+
+        const cfg = await getGuildConfig(guild.id);
+        const result = await fetchConfiguredGuild(cfg);
         if (!result.success) {
             return await interaction.editReply(result.error);
         }
+
         const guildData = await result.data;
+        await refreshGuildInfo(cfg, result.data);
+        await refreshLinkedUsers(result.data);
 
         const nowSecs = Math.floor(Date.now() / 1000);
         const SEVEN_DAYS_SECS = 7 * 86400;

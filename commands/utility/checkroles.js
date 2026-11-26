@@ -1,6 +1,6 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
-const { fetchWynncraft } = require("../../functions/apiCalls.js");
-const { SLOTS, RANK_SLOTS, getGuildConfig } = require("../../functions/guildConfig.js");
+const { SLOTS, RANK_SLOTS, getGuildConfig, fetchConfiguredGuild } = require("../../functions/guildConfig.js");
+const { refreshGuildInfo, refreshLinkedUsers } = require("../../functions/databaseRefresh.js");
 const config = require("../../config.json");
 const LinkedUser = require("../../schemas/LinkedUser.js");
 
@@ -27,18 +27,10 @@ async function fetchDatabaseUsers() {
 function analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, guild) {
     const discrepancies = [];
     const actionsToTake = [];
-    const dbUpdates = [];
-    const dbDeletes = [];
 
     const rolesOf = (group, key) => cfg[group][key]?.filter((id) => guild.roles.cache.has(id)) ?? [];
     const rankRoleIds = RANK_SLOTS.flatMap((slot) => rolesOf("ranks", slot.key));
     const managedRoleIds = new Set(SLOTS.flatMap((slot) => rolesOf(slot.group, slot.key)));
-
-    for (const discordId in dbUserMap) {
-        if (!members.has(discordId)) {
-            dbDeletes.push({ discordId: discordId, ign: dbUserMap[discordId].ign });
-        }
-    }
 
     members.forEach((member) => {
         if (member.user.bot) return;
@@ -55,11 +47,6 @@ function analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, guild) 
 
         if (uuid && playerRankByUuid[uuid]) {
             apiRank = playerRankByUuid[uuid].rank;
-            if (inDatabase && ign !== playerRankByUuid[uuid].username) {
-                dbUpdates.push({ discordId: member.id, uuid: uuid, ign: playerRankByUuid[uuid].username });
-            }
-        } else if (ign && inDatabase) {
-            dbDeletes.push({ discordId: member.id, ign: ign });
         }
 
         const hasAny = (ids) => ids.some((id) => member.roles.cache.has(id));
@@ -90,71 +77,37 @@ function analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, guild) 
         }
     });
 
-    return { discrepancies, actionsToTake, dbUpdates, dbDeletes };
-}
-
-async function syncDatabase(dbUpdates, dbDeletes) {
-    const bulkOps = [];
-
-    for (const update of dbUpdates) {
-        console.log(`[DB] Updating changed IGN: ${update.ign} (${update.discordId})`);
-        bulkOps.push({
-            updateOne: {
-                filter: { discordId: update.discordId },
-                update: { $set: { ign: update.ign, uuid: update.uuid } },
-            },
-        });
-    }
-
-    if (dbDeletes.length > 0) {
-        const deleteIds = [];
-
-        for (const d of dbDeletes) {
-            console.log(`[DB] Removing user: ${d.ign} (${d.discordId})`);
-            deleteIds.push(d.discordId);
-        }
-
-        bulkOps.push({
-            deleteMany: {
-                filter: { discordId: { $in: deleteIds } },
-            },
-        });
-    }
-
-    if (bulkOps.length > 0) {
-        await LinkedUser.bulkWrite(bulkOps);
-    }
+    return { discrepancies, actionsToTake };
 }
 
 module.exports = {
     async execute(interaction) {
-        const targetGuild = await interaction.client.guilds.fetch(config.smolGuildId);
-        if (!targetGuild) {
-            return interaction.editReply("Could not find Discord server.");
+        const guild = interaction.guild;
+        if (!guild) {
+            return await interaction.editReply("Could not find Discord server.");
         }
 
-        const cfg = await getGuildConfig(targetGuild.id);
+        const cfg = await getGuildConfig(guild.id);
         if (SLOTS.every((slot) => cfg[slot.group][slot.key].length === 0)) {
             return interaction.editReply("No roles are set up yet. Run `/setup` first.");
         }
 
-        const guildPrefix = "Sort";
-
-        const result = await fetchWynncraft(`/guild/prefix/${guildPrefix}?identifier=uuid`);
+        const result = await fetchConfiguredGuild(cfg);
         if (!result.success) {
             return await interaction.editReply(result.error);
         }
 
+        await refreshGuildInfo(cfg, result.data);
+        await refreshLinkedUsers(result.data);
+
         const playerRankByUuid = parseGuildMembers(result.data);
         const dbUserMap = await fetchDatabaseUsers();
-        const members = await targetGuild.members.fetch();
+        const members = await guild.members.fetch();
 
-        const analysis = analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, targetGuild);
-
-        await syncDatabase(analysis.dbUpdates, analysis.dbDeletes);
+        const analysis = analyzeDiscrepancies(members, playerRankByUuid, dbUserMap, cfg, guild);
 
         const embed = new EmbedBuilder()
-            .setTitle(`Role sync check: ${guildPrefix}`)
+            .setTitle(`Role sync check: ${result.data.prefix}`)
             .setColor(analysis.discrepancies.length === 0 ? config.colors.success : config.colors.error)
             .setTimestamp();
 
