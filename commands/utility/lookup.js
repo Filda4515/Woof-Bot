@@ -6,9 +6,7 @@ module.exports = {
     async execute(interaction) {
         const targetIgn = interaction.options.getString("ign").trim();
 
-        const linkedData = await LinkedUser.findOne({
-            ign: new RegExp(`^${targetIgn}$`, "i"),
-        });
+        const linkedData = await LinkedUser.findOne({ ign: targetIgn }).collation({ locale: "en", strength: 2 });
 
         if (!linkedData) {
             return await interaction.editReply(
