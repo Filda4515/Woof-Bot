@@ -5,7 +5,6 @@ functions/experimentals.js
 images
 node_modules
 .env
-config.json
 deploy-commands.js
 package-lock.json
 start_bot.bat

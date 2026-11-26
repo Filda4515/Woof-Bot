@@ -1,0 +1,22 @@
+{
+    "clientId": "1477260219095584841",
+    "colors": {
+        "success": "#55FF55",
+        "error": "#FF0000",
+        "info": "#3498DB"
+    },
+    "woofSettings": {
+        "maxTimePauseMs": 20000,
+        "timeMultiplier": 4.0,
+        "maxCharCount": 100,
+        "maxCharacterPoints": 4.0,
+        "maxPointsGain": 8.0,
+        "emojiPoints": 2.0,
+        "attachmentPoints": 2.0,
+        "dropRates": {
+            "mythic": 1,
+            "legendary": 5,
+            "rare": 20
+        }
+    }
+}
