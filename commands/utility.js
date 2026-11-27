@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, InteractionContextType } = require("discord.js");
+const { SlashCommandBuilder, PermissionFlagsBits, InteractionContextType, MessageFlags } = require("discord.js");
 const fs = require("fs");
 const path = require("path");
 
@@ -6,6 +6,7 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName("utility")
         .setDescription("Utility commands")
+        .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
         .setContexts(InteractionContextType.Guild)
         .addSubcommand((subcommand) => subcommand.setName("checkroles").setDescription("Checks discord roles"))
         .addSubcommand((subcommand) =>
@@ -31,6 +32,13 @@ module.exports = {
                 .addStringOption((option) => option.setName("ign").setDescription("Minecraft IGN to look up").setRequired(true)),
         ),
     async execute(interaction) {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+            return await interaction.reply({
+                content: "You need the **Manage Server** permission to use `/utility`.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
         await interaction.deferReply();
         const subcommand = interaction.options.getSubcommand();
 
